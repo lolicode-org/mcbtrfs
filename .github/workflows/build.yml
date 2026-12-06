@@ -1,0 +1,78 @@
+name: build
+on: [pull_request, push]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.os }}
+    
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v7
+      
+      - name: setup jdk
+        uses: actions/setup-java@v6
+        with:
+          java-version: '25'
+          distribution: 'zulu'
+
+      - name: setup gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+          cache-read-only: false
+
+      - name: make gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: build and unit tests (non-btrfs)
+        run: ./gradlew build
+
+      - name: install btrfs-progs for loopback integration tests
+        run: sudo apt-get update && sudo apt-get install -y btrfs-progs
+
+      - name: run btrfs integration tests (default mount, user_subvol_rm_allowed & 2-device RAID1)
+        run: |
+          truncate -s 2G /tmp/btrfs-ci.img
+          mkfs.btrfs -f /tmp/btrfs-ci.img
+          sudo mkdir -p /mnt/btrfs-ci
+          sudo mount -o loop /tmp/btrfs-ci.img /mnt/btrfs-ci
+          sudo chown -R "$USER:$USER" /mnt/btrfs-ci
+          cleanup() {
+            sudo umount /mnt/btrfs-ci 2>/dev/null || true
+            [ -n "${LOOP_A:-}" ] && sudo losetup -d "$LOOP_A" 2>/dev/null || true
+            [ -n "${LOOP_B:-}" ] && sudo losetup -d "$LOOP_B" 2>/dev/null || true
+            rm -f /tmp/btrfs-ci.img /tmp/btrfs-r1-a.img /tmp/btrfs-r1-b.img
+          }
+          trap cleanup EXIT
+
+          # Pass 1: default mount (tests SecureDirectoryStream fallback unlinkat)
+          BTRFS_TEST_DIR=/mnt/btrfs-ci ./gradlew test --rerun
+
+          # Pass 2: user_subvol_rm_allowed (tests O(1) BTRFS_IOC_SNAP_DESTROY_V2)
+          sudo mount -o remount,user_subvol_rm_allowed /mnt/btrfs-ci
+          BTRFS_EXPECT_FAST_DELETE=1 BTRFS_TEST_DIR=/mnt/btrfs-ci ./gradlew test --rerun
+
+          # Pass 3: 2-device RAID1 data & metadata (>53% allocated, ~1.74 GiB unallocated > 1 GiB)
+          # Uses sparse 5G loop images + fallocate so Btrfs allocates real RAID1 DATA chunks (~3 GiB)
+          # while keeping actual /tmp backing file usage minimal (<20 MiB on 14 GiB CI runners).
+          sudo umount /mnt/btrfs-ci
+          rm -f /tmp/btrfs-ci.img
+          truncate -s 5G /tmp/btrfs-r1-a.img /tmp/btrfs-r1-b.img
+          LOOP_A=$(sudo losetup -f --show /tmp/btrfs-r1-a.img)
+          LOOP_B=$(sudo losetup -f --show /tmp/btrfs-r1-b.img)
+          sudo mkfs.btrfs -f -d raid1 -m raid1 "$LOOP_A" "$LOOP_B"
+          sudo mount -o "device=$LOOP_A,device=$LOOP_B" "$LOOP_A" /mnt/btrfs-ci
+          sudo chown -R "$USER:$USER" /mnt/btrfs-ci
+          fallocate -l 2700M /mnt/btrfs-ci/fill.bin
+          sudo btrfs filesystem usage /mnt/btrfs-ci
+          BTRFS_EXPECT_RAID1_HEALTHY=1 BTRFS_TEST_DIR=/mnt/btrfs-ci ./gradlew test --rerun --tests '*BtrfsIntegrationTest*'
+          
+      - name: capture build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: Artifacts-${{ matrix.os }}
+          path: build/libs/

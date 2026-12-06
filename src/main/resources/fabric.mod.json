@@ -1,0 +1,38 @@
+{
+	"schemaVersion": 1,
+	"id": "mcbtrfs",
+	"version": "${version}",
+	"name": "Btrfs Snapshot",
+	"description": "World snapshot and restore management for dedicated Fabric servers, powered by Btrfs filesystem features.",
+	"authors": [
+		"KoishiMoe",
+		"Gemini"
+	],
+	"license": "AGPL-v3",
+	"icon": "assets/mcbtrfs/icon.png",
+	"environment": "server",
+	"entrypoints": {
+		"preLaunch": [
+			{
+				"value": "org.lolicode.mcbtrfs.BtrfsSnapshotPreLaunch",
+				"adapter": "kotlin"
+			}
+		],
+		"main": [
+			{
+				"value": "org.lolicode.mcbtrfs.BtrfsSnapshotMod",
+				"adapter": "kotlin"
+			}
+		]
+	},
+	"mixins": [
+		"mcbtrfs.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*",
+		"fabric-language-kotlin": "*"
+	}
+}

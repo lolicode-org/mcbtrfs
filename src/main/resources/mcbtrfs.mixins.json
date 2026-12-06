@@ -1,0 +1,16 @@
+{
+	"required": true,
+	"package": "org.lolicode.mcbtrfs.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"server": [
+		"CommandsMixin",
+		"MinecraftServerMixin",
+		"DedicatedServerMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	},
+	"overwrites": {
+		"requireAnnotations": true
+	}
+}
