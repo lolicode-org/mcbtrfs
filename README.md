@@ -1,6 +1,6 @@
 # Minecraft Btrfs Snapshot (`mcbtrfs`)
 
-A server-side Fabric mod for **Minecraft 26.3+** that uses Linux Btrfs subvolume snapshots for instant world backups and atomic rollbacks.
+A server-side Fabric mod for **Minecraft 26.4+** that uses Linux Btrfs subvolume snapshots for instant world backups and atomic rollbacks.
 
 [简体中文](#简体中文)
 
@@ -16,7 +16,7 @@ A server-side Fabric mod for **Minecraft 26.3+** that uses Linux Btrfs subvolume
 
 - **OS & Filesystem:** Linux (`x86_64` or `aarch64`). Both the world directory and the snapshot directory must reside on the **same Btrfs filesystem**.
 - **Minecraft & Loader:**
-  - **Minecraft Server:** `26.3`
+  - **Minecraft Server:** `26.4`
   - **Fabric Loader:** `>=0.20.1`
   - **Dependencies:** `fabric-api` and `fabric-language-kotlin`
 - **Java Runtime:** **Java 25+**, started with the **`--enable-native-access=ALL-UNNAMED`** JVM flag (the mod uses Java's Foreign Function & Memory API to invoke filesystem operations directly).
@@ -304,11 +304,11 @@ You can point external backup tools (`rsync`, `restic`, `borg`, `btrfs send`, et
 
 ### 1. 简介与运行环境要求
 
-`mcbtrfs` 是一个面向 **Minecraft 26.3+** 服务端的 Fabric 模组，利用 Linux Btrfs 的子卷快照实现高速的世界备份与原子回档。
+`mcbtrfs` 是一个面向 **Minecraft 26.4+** 服务端的 Fabric 模组，利用 Linux Btrfs 的子卷快照实现高速的世界备份与原子回档。
 
 - **操作系统与文件系统：** Linux（`x86_64` 或 `aarch64`），且存档目录与快照目录必须位于**同一个 Btrfs 文件系统**内。
 - **Minecraft 与加载器：**
-  - **Minecraft 服务端：** `26.3`
+  - **Minecraft 服务端：** `26.4`
   - **Fabric Loader：** `>=0.20.1`
   - **前置依赖：** `fabric-api` 和 `fabric-language-kotlin`
 - **Java 运行时：** **Java 25+**，且必须在服务端 JVM 启动参数中添加 **`--enable-native-access=ALL-UNNAMED`**（模组需要通过 Java FFM API 进行底层文件系统操作）。

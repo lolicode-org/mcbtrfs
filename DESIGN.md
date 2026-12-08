@@ -1,7 +1,7 @@
 # Btrfs Snapshot Mod — Architecture & Design Specification
 
 > **Status:** Design Specification v2 (Aligned & Locked)  
-> **Target Runtime:** Minecraft `26.3` Dedicated Server (`"environment": "server"`), Fabric Loader `>=0.20.1`, Fabric API `0.166.2+26.3`, Kotlin `2.4.21`, **Java 25 LTS**  
+> **Target Runtime:** Minecraft `26.4` Dedicated Server (`"environment": "server"`), Fabric Loader `>=0.20.1`, Fabric API `0.169.2+26.4`, Kotlin `2.4.21`, **Java 25 LTS**  
 > **Default Package Namespace:** `org.lolicode.mcbtrfs` *(configurable prior to implementation)*
 
 ---
@@ -76,7 +76,7 @@ All early-boot preflight checks and staged restore swaps execute exclusively in 
 Production `systemd` units typically set `Restart=on-failure` so in-game `/stop` (exit code `0`) leaves the server stopped rather than looping back up. To trigger an automatic restart for a staged restore while keeping normal `/stop` working—and without swallowing real crash exit codes:
 
 1. **Composable Shutdown Exit Hook (`DedicatedServerMixin` on `onServerExit`):**  
-   `DedicatedServer.onServerExit()` runs at the very end of `MinecraftServer.runServer()`'s `finally` block—**after** `stopServer()` has saved worlds/closed `session.lock` and **after** `ServerLifecycleEvents.SERVER_STOPPED` has finished for all mods. In Minecraft 26.3, `onServerExit()` returns normally without calling `System.exit`, while `Main$1` ("Server Shutdown Thread") calls `dedicatedServer.halt(true)` $\rightarrow$ `serverThread.join()`.
+   `DedicatedServer.onServerExit()` runs at the very end of `MinecraftServer.runServer()`'s `finally` block—**after** `stopServer()` has saved worlds/closed `session.lock` and **after** `ServerLifecycleEvents.SERVER_STOPPED` has finished for all mods. In Minecraft 26.4, `onServerExit()` returns normally without calling `System.exit`, while `Main$1` ("Server Shutdown Thread") calls `dedicatedServer.halt(true)` $\rightarrow$ `serverThread.join()`.
    - Config field `restore.restartExitCode: Int?` defaults to `42`. Setting `null` or `0` disables exit-code override completely so external wrapper scripts can inspect `state/restore-journal.json` on their own.
    - **Deadlock-free non-clobber guard:** At `@At("TAIL")` of `DedicatedServer.onServerExit()` (priority `2000`), if `cleanRestoreHaltArmed == true`, `!serverCrashed` (tracked via `MinecraftServerMixin` on `onServerCrash`), and `restartExitCode` is `1..255`, the mod spawns a non-daemon `mcbtrfs-exit` helper thread that calls `serverThread.join()` first (so `Main$1` never deadlocks waiting on `"Server thread"`) and then invokes `System.exit(restartExitCode)`.
 2. **Recommended `systemd` Unit Snippet (Zero Wrapper Script):**
@@ -113,7 +113,7 @@ Production `systemd` units typically set `Restart=on-failure` so in-game `/stop`
 
 ### 3.1 Pure Numeric Monotonic Snapshot IDs (`1, 2, 3, ...`)
 - Every snapshot receives a strictly increasing positive integer ID (`id: Long >= 1`). **Deleted or pruned IDs are never reused or shifted**, ensuring a moderator running `/snap delete 12` can never hit a different snapshot if auto-prune runs concurrently.
-- All commands parse snapshot IDs strictly via Brigadier `LongArgumentType.longArg(1)`. User input is **never** interpolated into filesystem paths, eliminating path-traversal risks by construction.
+- All commands parse snapshot IDs strictly via `LongArgument.longArg(1)`. User input is **never** interpolated into filesystem paths, eliminating path-traversal risks by construction.
 - **Crash-Safe ID Allocation (`state/id-counter.json`):**  
   Stores `{"lastId": 42}`. On startup, the coordinator computes:
   `nextId = max(counter.lastId, maxIdAcross(entries, .staging, .trash)) + 1`
@@ -145,7 +145,7 @@ To let external sub-server sync or off-site backup tools (`rsync`, `btrfs send`)
   "pinned": false,
   "note": "",
   "restoreTargetId": null,
-  "mcVersion": "26.3",
+  "mcVersion": "26.4",
   "levelName": "world",
   "subvolId": 312,
   "subvolUuid": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
@@ -324,7 +324,7 @@ flowchart TD
 ## 6. Concurrency, Queueing & Shutdown Drain Model
 
 - **`ServerThread`:** Runs world quiesce (`noSave` + `saveEverything` + `SNAP_CREATE_V2`), commands, and shutdown hook.
-- **`mcbtrfs-timer` (Daemon `ScheduledExecutorService`):** Polls scheduler and restore countdown every 500 ms and dispatches onto `server.execute(...)` (instead of `END_SERVER_TICK`, so restore countdowns, post-session snapshots, and nightly `dailyPruneTime` cleanups continue firing reliably even when Minecraft 26.3 enters `pause-when-empty-seconds` pause mode).
+- **`mcbtrfs-timer` (Daemon `ScheduledExecutorService`):** Polls scheduler and restore countdown every 500 ms and dispatches onto `server.execute(...)` (instead of `END_SERVER_TICK`, so restore countdowns, post-session snapshots, and nightly `dailyPruneTime` cleanups continue firing reliably even when Minecraft enters `pause-when-empty-seconds` pause mode).
 - **`SnapshotWorker` (`mcbtrfs-worker`):** Single serialized worker handling catalog commits, `latest` symlink updates, `.trash/` reclaim, space checks, and GFS pruning.
 - **Lock-Free Pre-Indexed Read View:** Commands like `/snap list`, `/snap search`, `info`, and `status` read an immutable `volatile` `SnapshotCatalogView` rebuilt once on catalog mutations with zero lock contention. Category/trigger/pinned slices, `notedEntries`, case-insensitive creator indexes (`MANUAL` + `PRE_RESTORE` only), and deduplicated creator suggestion lists are pre-built on the worker thread so filtered lists and creator tab-completion run in $O(1)$ / bounded work on `ServerThread` with zero disk/network I/O.
 
@@ -392,7 +392,7 @@ Uses `fabric-permission-api-v1` (`PermissionNode<Boolean>` + `PermissionEvents.O
 | `/snap` / `/snap help` | *(Any `/snap` permission)* | `PermissionLevel.ADMINS` | Permission-filtered interactive usage help (`/snap dismiss` shown only when an alert is active). |
 | `/snap list [filter] [page]` | `mcbtrfs:view` | `PermissionLevel.ADMINS` | Paginated 10-line list (header + 8 entries + action footer with `[Filter]`/`[Search]`). Supports presets `auto`, `scheduled`, `startup`, `shutdown`, `manual`, `pre-restore`, `pinned`, and `by <creator>` (case-insensitive $O(1)$ lookup with bounded dynamic creator completion). |
 | `/snap search [--page <n>] <query>` | `mcbtrfs:view` | `PermissionLevel.ADMINS` | Multi-term case-insensitive substring search over noted snapshots (no regex, max 128 chars, max 6 deduplicated terms), with match-centered preview snippets, term highlighting, and filter-preserving pagination. |
-| `/snap info <id>` | `mcbtrfs:view` | `PermissionLevel.ADMINS` | Detailed summary of snapshot `#id` (`LongArgumentType.longArg(1)`) with clickable type/creator filter links, duration breakdown, and action bar. |
+| `/snap info <id>` | `mcbtrfs:view` | `PermissionLevel.ADMINS` | Detailed summary of snapshot `#id` (`LongArgument.longArg(1)`) with clickable type/creator filter links, duration breakdown, and action bar. |
 | `/snap status` | `mcbtrfs:view` | `PermissionLevel.ADMINS` | Worker status, clickable category/pinned counts, latest snapshot, next scheduled run, and quick actions (storage GiB/metadata gated by `admin`). |
 | `/snap create [--pinned] [note]` | `mcbtrfs:create` *(+ `pin` for `--pinned`)* | `PermissionLevel.OWNERS` | Create manual snapshot; optional `--pinned` literal requires `mcbtrfs:pin` and precedes greedy `[note]`. |
 | `/snap note <id> <note>` | `mcbtrfs:note` | `PermissionLevel.OWNERS` | Set or update note on snapshot `#id` (rejects blank notes; suggests `/snap note clear <id>`). |
