@@ -5,7 +5,11 @@ import com.mojang.brigadier.ParseResults
 import com.mojang.brigadier.builder.ArgumentBuilder
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import com.mojang.brigadier.builder.RequiredArgumentBuilder
+import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.exceptions.CommandSyntaxException
+import com.mojang.brigadier.suggestion.SuggestionProvider
+import com.mojang.brigadier.suggestion.Suggestions
+import com.mojang.brigadier.suggestion.SuggestionsBuilder
 import com.mojang.brigadier.tree.ArgumentCommandNode
 import com.mojang.brigadier.tree.CommandNode
 import com.mojang.brigadier.tree.LiteralCommandNode
@@ -34,10 +38,26 @@ import org.lolicode.mcbtrfs.storage.SnapshotMeta
 import org.lolicode.mcbtrfs.storage.SnapshotRepository
 import org.lolicode.mcbtrfs.storage.SnapshotTrigger
 import net.minecraft.ChatFormatting
+import net.minecraft.commands.CommandSourceStack
+import net.minecraft.commands.arguments.SerializableArgument
+import net.minecraft.commands.suggestions.AskServer
+import net.minecraft.commands.suggestions.CustomSuggestion
+import net.minecraft.commands.suggestions.SuggestionContext
+import net.minecraft.core.HolderLookup
+import net.minecraft.core.Registry
 import net.minecraft.network.chat.ClickEvent
 import net.minecraft.network.chat.TextColor
 import net.minecraft.network.protocol.game.ClientboundCommandsPacket
 import net.minecraft.resources.Identifier
+import net.minecraft.resources.ResourceKey
+import net.minecraft.server.MinecraftServer
+import net.minecraft.server.permissions.PermissionProviderCheck
+import net.minecraft.server.permissions.PermissionSet
+import net.minecraft.server.permissions.PermissionSetSupplier
+import net.minecraft.world.entity.Entity
+import net.minecraft.world.flag.FeatureFlagSet
+import net.minecraft.world.level.Level
+import net.minecraft.world.phys.Vec3
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
@@ -50,6 +70,9 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.function.Predicate
+import java.util.stream.Stream
 
 /**
  * Exercises the real production Brigadier tree built by [SnapshotCommands.buildRootNode],
@@ -66,14 +89,75 @@ class SnapshotCommandsBrigadierTest {
 		val restore: Boolean = true,
 		val admin: Boolean = true,
 		val name: String? = null,
-	) {
+	) : SuggestionContext {
 		val any: Boolean get() = view || create || note || pin || delete || restore || admin
+
+		override fun permissions(): PermissionSet = PermissionSet.NO_PERMISSIONS
+		override fun enabledFeatures(): FeatureFlagSet = FeatureFlagSet.of()
+		override fun onlinePlayerNames(): Collection<String> = emptyList()
+		override fun allTeams(): Collection<String> = emptyList()
+		override fun availableSounds(): Stream<Identifier> = Stream.empty()
+		override fun availablePostEffects(): Stream<Identifier> = Stream.empty()
+		override fun server(): MinecraftServer? = null
+		override fun level(): Level? = null
+		override fun levels(): Set<ResourceKey<Level>> = emptySet()
+		override fun entity(): Entity? = null
+		override fun position(): Vec3 = Vec3.ZERO
+		override fun holderLookups(): HolderLookup.Provider = HolderLookup.Provider.create(Stream.empty())
+		override fun suggestObjectiveNames(context: CommandContext<*>, builder: SuggestionsBuilder): CompletableFuture<Suggestions> =
+			builder.buildFuture()
+		override fun customSuggestion(context: CommandContext<*>): CompletableFuture<Suggestions> = Suggestions.empty()
+		override fun <E : Any> suggestRegistryElements(
+			context: CommandContext<*>,
+			key: ResourceKey<out Registry<out E>>,
+			elements: SuggestionContext.ElementSuggestionType,
+			builder: SuggestionsBuilder,
+			filter: Predicate<E>,
+		): CompletableFuture<Suggestions> = builder.buildFuture()
 	}
 
 	private data class ParsedCreate(val pinned: Boolean, val note: String)
 	private data class ParsedNoteSet(val id: Long, val note: String)
 	private data class ParsedList(val filter: SnapshotListFilter, val page: Int)
 	private data class ParsedSearch(val query: String, val page: Int)
+
+	private open class BaseFakeAdapter(
+		private val coord: SnapshotCoordinator? = null,
+	) : SnapshotCommandAdapter<FakeSource> {
+		override fun requireUseAny(): Predicate<FakeSource> = Predicate { it.any }
+		override fun requireView(): Predicate<FakeSource> = Predicate { it.view }
+		override fun requireCreate(): Predicate<FakeSource> = Predicate { it.create }
+		override fun requireNote(): Predicate<FakeSource> = Predicate { it.note }
+		override fun requirePin(): Predicate<FakeSource> = Predicate { it.pin }
+		override fun requireDelete(): Predicate<FakeSource> = Predicate { it.delete }
+		override fun requireRestore(): Predicate<FakeSource> = Predicate { it.restore }
+		override fun requireAdmin(): Predicate<FakeSource> = Predicate { it.admin }
+
+		override fun serverOnlySuggestion(
+			provider: (callerName: String?, builder: SuggestionsBuilder) -> CompletableFuture<Suggestions>,
+		): SuggestionProvider<FakeSource> = SuggestionProvider { ctx, builder ->
+			provider(ctx.source.name, builder)
+		}
+
+		override fun coordinator(): SnapshotCoordinator? = coord
+
+		override fun onHelp(source: FakeSource) = 1
+		override fun onCreate(source: FakeSource, pinned: Boolean, note: String) = 1
+		override fun onList(source: FakeSource, filter: SnapshotListFilter, page: Int) = 1
+		override fun onSearch(source: FakeSource, rawQuery: String, page: Int) = 1
+		override fun onInfo(source: FakeSource, id: Long) = 1
+		override fun onDelete(source: FakeSource, id: Long) = 1
+		override fun onPin(source: FakeSource, id: Long, pinned: Boolean) = 1
+		override fun onNoteSet(source: FakeSource, id: Long, rawNote: String) = 1
+		override fun onNoteClear(source: FakeSource, id: Long) = 1
+		override fun onPrune(source: FakeSource) = 1
+		override fun onRestoreRequest(source: FakeSource, id: Long) = 1
+		override fun onRestoreConfirm(source: FakeSource, id: Long) = 1
+		override fun onRestoreCancel(source: FakeSource) = 1
+		override fun onStatus(source: FakeSource) = 1
+		override fun onDismiss(source: FakeSource) = 1
+		override fun onReload(source: FakeSource) = 1
+	}
 
 	@Test
 	fun `production Brigadier tree enforces 7-node permissions note clear restore confirm id and dismiss`(@TempDir tmp: Path) {
@@ -92,24 +176,10 @@ class SnapshotCommandsBrigadierTest {
 			var pruneCalls = 0
 			var reloadCalls = 0
 
-			val adapter = object : SnapshotCommandAdapter<FakeSource> {
-				override fun canUseAny(source: FakeSource) = source.any
-				override fun canView(source: FakeSource) = source.view
-				override fun canCreate(source: FakeSource) = source.create
-				override fun canNote(source: FakeSource) = source.note
-				override fun canPin(source: FakeSource) = source.pin
-				override fun canDelete(source: FakeSource) = source.delete
-				override fun canRestore(source: FakeSource) = source.restore
-				override fun canAdmin(source: FakeSource) = source.admin
-				override fun callerName(source: FakeSource) = source.name
-				override fun coordinator() = coord
-
+			val adapter = object : BaseFakeAdapter(coord) {
 				override fun onHelp(source: FakeSource) = 1.also { helpCalls++ }
 				override fun onCreate(source: FakeSource, pinned: Boolean, note: String) =
 					1.also { lastCreate = ParsedCreate(pinned, note) }
-				override fun onList(source: FakeSource, filter: SnapshotListFilter, page: Int) = 1
-				override fun onSearch(source: FakeSource, rawQuery: String, page: Int) = 1
-				override fun onInfo(source: FakeSource, id: Long) = 1
 				override fun onDelete(source: FakeSource, id: Long) = 1.also { lastDeleteId = id }
 				override fun onPin(source: FakeSource, id: Long, pinned: Boolean) = 1.also { lastPin = id to pinned }
 				override fun onNoteSet(source: FakeSource, id: Long, rawNote: String) =
@@ -119,7 +189,6 @@ class SnapshotCommandsBrigadierTest {
 				override fun onRestoreRequest(source: FakeSource, id: Long) = 1.also { lastRestoreRequestId = id }
 				override fun onRestoreConfirm(source: FakeSource, id: Long) = 1.also { lastRestoreConfirmId = id }
 				override fun onRestoreCancel(source: FakeSource) = 1.also { cancelCalls++ }
-				override fun onStatus(source: FakeSource) = 1
 				override fun onDismiss(source: FakeSource) = 1.also { dismissCalls++ }
 				override fun onReload(source: FakeSource) = 1.also { reloadCalls++ }
 			}
@@ -151,7 +220,7 @@ class SnapshotCommandsBrigadierTest {
 			assertEquals(ParsedCreate(false, "before dragon fight"), lastCreate)
 
 			// Regular player WITHOUT `pin`:
-			// - `canUse` on `--pinned` node is false (so Minecraft's Commands.sendCommands strips it from client tab-completion)
+			// - `canUse` on `--pinned` node is false (so Minecraft's SuggestionBox.toPacket strips it from client tab-completion)
 			// - Executing `/snap create --pinned` is rejected outright by Brigadier (since getRelevantNodes matches literal `--pinned` and fails `canUse`)
 			// - Privileged subcommands (`pin`, `note`, `delete`, `restore`, `prune`, `dismiss`, `reload`) are all blocked
 			val createNode = dispatcher.root.getChild("snap").getChild("create")
@@ -460,34 +529,7 @@ class SnapshotCommandsBrigadierTest {
 
 	@Test
 	fun `node inspector selectively clears restricted flags for safe button paths while keeping sensitive subcommands restricted`() {
-		val adapter = object : SnapshotCommandAdapter<FakeSource> {
-			override fun canUseAny(source: FakeSource) = source.any
-			override fun canView(source: FakeSource) = source.view
-			override fun canCreate(source: FakeSource) = source.create
-			override fun canNote(source: FakeSource) = source.note
-			override fun canPin(source: FakeSource) = source.pin
-			override fun canDelete(source: FakeSource) = source.delete
-			override fun canRestore(source: FakeSource) = source.restore
-			override fun canAdmin(source: FakeSource) = source.admin
-			override fun coordinator(): SnapshotCoordinator? = null
-
-			override fun onHelp(source: FakeSource) = 1
-			override fun onCreate(source: FakeSource, pinned: Boolean, note: String) = 1
-			override fun onList(source: FakeSource, filter: SnapshotListFilter, page: Int) = 1
-			override fun onSearch(source: FakeSource, rawQuery: String, page: Int) = 1
-			override fun onInfo(source: FakeSource, id: Long) = 1
-			override fun onDelete(source: FakeSource, id: Long) = 1
-			override fun onPin(source: FakeSource, id: Long, pinned: Boolean) = 1
-			override fun onNoteSet(source: FakeSource, id: Long, rawNote: String) = 1
-			override fun onNoteClear(source: FakeSource, id: Long) = 1
-			override fun onPrune(source: FakeSource) = 1
-			override fun onRestoreRequest(source: FakeSource, id: Long) = 1
-			override fun onRestoreConfirm(source: FakeSource, id: Long) = 1
-			override fun onRestoreCancel(source: FakeSource) = 1
-			override fun onStatus(source: FakeSource) = 1
-			override fun onDismiss(source: FakeSource) = 1
-			override fun onReload(source: FakeSource) = 1
-		}
+		val adapter = BaseFakeAdapter()
 
 		val serverDispatcher = CommandDispatcher<FakeSource>()
 		serverDispatcher.register(SnapshotCommands.buildRootNode("snapshot", adapter))
@@ -508,9 +550,11 @@ class SnapshotCommandsBrigadierTest {
 			admin = false,
 		)
 		val vanillaInspector = object : ClientboundCommandsPacket.NodeInspector<FakeSource> {
-			override fun suggestionId(node: ArgumentCommandNode<FakeSource, *>): Identifier? = null
-			override fun isExecutable(node: CommandNode<FakeSource>): Boolean = node.command != null
-			override fun isRestricted(node: CommandNode<FakeSource>): Boolean = !node.requirement.test(noPermSource)
+			override fun isExecutable(node: CommandNode<out FakeSource>): Boolean = node.command != null
+
+			@Suppress("UNCHECKED_CAST")
+			override fun isRestricted(node: CommandNode<out FakeSource>): Boolean =
+				!(node as CommandNode<FakeSource>).requirement.test(noPermSource)
 		}
 
 		// 1. Fast path: a player tree without `snap`/`snapshot` returns the original inspector untouched
@@ -621,41 +665,104 @@ class SnapshotCommandsBrigadierTest {
 	}
 
 	@Test
+	fun `production SnapshotCommands register emits 26_4 serializable arguments server-only suggestions Fabric permission predicates and commands packet`() {
+		val dispatcher = CommandDispatcher<CommandSourceStack>()
+		SnapshotCommands.register(
+			dispatcher = dispatcher,
+			coordinatorProvider = { null },
+			translatorProvider = { ServerTranslator.load("en_us") },
+			reloadAction = { true },
+		)
+
+		val defaultRequirement = LiteralArgumentBuilder.literal<CommandSourceStack>("default_probe").requirement
+		val noPermissionSource = PermissionSetSupplier { PermissionSet.NO_PERMISSIONS }
+		var argumentCount = 0
+		var suggestionCount = 0
+		var customRequirementCount = 0
+
+		fun inspectNode(node: CommandNode<CommandSourceStack>) {
+			if (node !== dispatcher.root) {
+				val req = node.requirement
+				if (req !== defaultRequirement) {
+					customRequirementCount++
+					val isSupported = req is PermissionProviderCheck<*> ||
+						req::class.java.name == "net.fabricmc.fabric.impl.permission.FabricPermissionCommandCheck"
+					assertTrue(
+						isSupported,
+						"Node '${node.name}' uses unsupported 26.4 requirement predicate: ${req::class.java.name}",
+					)
+					// Mirror SuggestionBox.COMMAND_NODE_INSPECTOR testing against a non-PermissionContextOwner NO_PERMISSIONS source
+					@Suppress("UNCHECKED_CAST")
+					assertFalse(
+						(req as Predicate<Any>).test(noPermissionSource),
+						"Restricted node '${node.name}' must reject NO_PERMISSIONS fallback source",
+					)
+				}
+			}
+			if (node is ArgumentCommandNode<CommandSourceStack, *>) {
+				argumentCount++
+				SerializableArgument.unwrapOrThrow(node.type)
+				val suggestions = node.customSuggestions
+				if (suggestions != null) {
+					suggestionCount++
+					assertSame(
+						AskServer.INSTANCE,
+						CustomSuggestion.unwrapOrThrow(suggestions).serializable(),
+						"Server-only suggestion on '${node.name}' must serialize to AskServer.INSTANCE",
+					)
+				}
+			}
+			for (child in node.children) {
+				inspectNode(child)
+			}
+		}
+
+		inspectNode(dispatcher.root)
+		assertTrue(argumentCount >= 36, "Expected all argument nodes across /snap and /snapshot, found $argumentCount")
+		assertTrue(suggestionCount >= 18, "Expected all server-only suggestion providers across /snap and /snapshot, found $suggestionCount")
+		assertTrue(customRequirementCount >= 30, "Expected all Fabric permission predicates across /snap and /snapshot, found $customRequirementCount")
+
+		// Mirror SuggestionBox.toPacket(ServerPlayer): distinct T (CommandSourceStack) : S (PermissionSetSupplier)
+		val vanillaInspector = object : ClientboundCommandsPacket.NodeInspector<PermissionSetSupplier> {
+			override fun isExecutable(node: CommandNode<out PermissionSetSupplier>): Boolean = node.command != null
+
+			@Suppress("UNCHECKED_CAST")
+			override fun isRestricted(node: CommandNode<out PermissionSetSupplier>): Boolean {
+				val req = node.requirement
+				return if (req === defaultRequirement) false else !(req as Predicate<Any>).test(noPermissionSource)
+			}
+		}
+		val wrappedInspector = SnapshotCommandNodeInspector.wrap(dispatcher.root, vanillaInspector)
+
+		for (rootName in listOf("snap", "snapshot")) {
+			val rootNode = dispatcher.root.getChild(rootName)
+			assertTrue(wrappedInspector.isExecutable(rootNode), "/$rootName root must remain executable")
+			assertFalse(wrappedInspector.isRestricted(rootNode), "/$rootName root must be unrestricted")
+			assertFalse(wrappedInspector.isRestricted(rootNode.getChild("list")), "/$rootName list must be unrestricted")
+			assertFalse(wrappedInspector.isRestricted(rootNode.getChild("info").getChild("id")), "/$rootName info <id> must be unrestricted")
+			assertFalse(wrappedInspector.isRestricted(rootNode.getChild("status")), "/$rootName status must be unrestricted")
+			assertTrue(wrappedInspector.isRestricted(rootNode.getChild("create")), "/$rootName create must remain restricted")
+			assertTrue(wrappedInspector.isRestricted(rootNode.getChild("delete")), "/$rootName delete must remain restricted")
+			assertTrue(wrappedInspector.isRestricted(rootNode.getChild("prune")), "/$rootName prune must remain restricted")
+			val restoreNode = rootNode.getChild("restore")
+			assertFalse(wrappedInspector.isRestricted(restoreNode), "/$rootName restore literal must be unrestricted")
+			assertFalse(wrappedInspector.isRestricted(restoreNode.getChild("cancel")), "/$rootName restore cancel must be unrestricted")
+			assertFalse(wrappedInspector.isRestricted(restoreNode.getChild("confirm").getChild("id")), "/$rootName restore confirm <id> must be unrestricted")
+			assertTrue(wrappedInspector.isRestricted(restoreNode.getChild("id")), "/$rootName restore <id> must remain restricted")
+		}
+	}
+
+	@Test
 	fun `list filters search parsing permissions pre-indexed catalog and bounded creator suggestions work cleanly`(@TempDir tmp: Path) {
 		val coord = createDiverseSeededCoordinator(tmp)
 		try {
 			var lastList: ParsedList? = null
 			var lastSearch: ParsedSearch? = null
-			val adapter = object : SnapshotCommandAdapter<FakeSource> {
-				override fun canUseAny(source: FakeSource) = source.any
-				override fun canView(source: FakeSource) = source.view
-				override fun canCreate(source: FakeSource) = source.create
-				override fun canNote(source: FakeSource) = source.note
-				override fun canPin(source: FakeSource) = source.pin
-				override fun canDelete(source: FakeSource) = source.delete
-				override fun canRestore(source: FakeSource) = source.restore
-				override fun canAdmin(source: FakeSource) = source.admin
-				override fun callerName(source: FakeSource) = source.name
-				override fun coordinator() = coord
-
-				override fun onHelp(source: FakeSource) = 1
-				override fun onCreate(source: FakeSource, pinned: Boolean, note: String) = 1
+			val adapter = object : BaseFakeAdapter(coord) {
 				override fun onList(source: FakeSource, filter: SnapshotListFilter, page: Int) =
 					1.also { lastList = ParsedList(filter, page) }
 				override fun onSearch(source: FakeSource, rawQuery: String, page: Int) =
 					1.also { lastSearch = ParsedSearch(rawQuery, page) }
-				override fun onInfo(source: FakeSource, id: Long) = 1
-				override fun onDelete(source: FakeSource, id: Long) = 1
-				override fun onPin(source: FakeSource, id: Long, pinned: Boolean) = 1
-				override fun onNoteSet(source: FakeSource, id: Long, rawNote: String) = 1
-				override fun onNoteClear(source: FakeSource, id: Long) = 1
-				override fun onPrune(source: FakeSource) = 1
-				override fun onRestoreRequest(source: FakeSource, id: Long) = 1
-				override fun onRestoreConfirm(source: FakeSource, id: Long) = 1
-				override fun onRestoreCancel(source: FakeSource) = 1
-				override fun onStatus(source: FakeSource) = 1
-				override fun onDismiss(source: FakeSource) = 1
-				override fun onReload(source: FakeSource) = 1
 			}
 
 			val dispatcher = CommandDispatcher<FakeSource>()

@@ -1,19 +1,17 @@
 package org.lolicode.mcbtrfs.command
 
-import com.mojang.brigadier.tree.ArgumentCommandNode
 import com.mojang.brigadier.tree.CommandNode
 import com.mojang.brigadier.tree.LiteralCommandNode
 import com.mojang.brigadier.tree.RootCommandNode
 import net.minecraft.network.protocol.game.ClientboundCommandsPacket
-import net.minecraft.resources.Identifier
 import java.util.IdentityHashMap
 
 /**
  * Wraps Vanilla's [ClientboundCommandsPacket.NodeInspector] when serializing a player's already
- * permission-filtered command tree in `Commands.sendCommands`.
+ * permission-filtered command tree in `SuggestionBox.toPacket`.
  *
  * Minecraft 1.21.6+ marks command nodes with `FLAG_RESTRICTED` by testing each node's Brigadier
- * requirement predicate against a dummy `NO_PERMISSIONS` compilation source. On the client, any
+ * requirement predicate against a dummy `NO_PERMISSIONS` source. On the client, any
  * `ClickEvent.RunCommand` traversing a restricted node triggers a confirmation popup — even for
  * benign/read-only chat buttons or custom commands granted to all players via permission mods.
  *
@@ -45,21 +43,21 @@ object SnapshotCommandNodeInspector {
 	private val UNRESTRICTED_RESTORE_SUBTREES: Set<String> = setOf("cancel", "confirm")
 
 	@JvmStatic
-	fun <S : Any> wrap(
-		root: RootCommandNode<S>,
+	fun <S : Any, T : S> wrap(
+		root: RootCommandNode<T>,
 		delegate: ClientboundCommandsPacket.NodeInspector<S>,
 	): ClientboundCommandsPacket.NodeInspector<S> {
-		var overrides: IdentityHashMap<CommandNode<S>, Boolean>? = null
+		var overrides: IdentityHashMap<CommandNode<out S>, Boolean>? = null
 
 		for (rootName in ROOT_NAMES) {
-			val cmdRoot = root.getChild(rootName) as? LiteralCommandNode<S> ?: continue
-			val map = overrides ?: IdentityHashMap<CommandNode<S>, Boolean>().also { overrides = it }
+			val cmdRoot = root.getChild(rootName) as? LiteralCommandNode<T> ?: continue
+			val map = overrides ?: IdentityHashMap<CommandNode<out S>, Boolean>().also { overrides = it }
 
 			// The root literal must be unrestricted so any safe child branch can pass client verification.
 			map[cmdRoot] = false
 
 			for (child in cmdRoot.children) {
-				if (child !is LiteralCommandNode<S>) continue
+				if (child !is LiteralCommandNode<T>) continue
 				when {
 					child.literal in UNRESTRICTED_SUBTREES ->
 						markSubtreeUnrestricted(child, map)
@@ -67,7 +65,7 @@ object SnapshotCommandNodeInspector {
 						val restoreWasRestricted = delegate.isRestricted(child)
 						map[child] = false
 						for (restoreChild in child.children) {
-							if (restoreChild is LiteralCommandNode<S> && restoreChild.literal in UNRESTRICTED_RESTORE_SUBTREES) {
+							if (restoreChild is LiteralCommandNode<T> && restoreChild.literal in UNRESTRICTED_RESTORE_SUBTREES) {
 								markSubtreeUnrestricted(restoreChild, map)
 							} else if (restoreWasRestricted) {
 								// Push the parent `restore` node's restriction down onto `/snap restore <id>`
@@ -84,20 +82,17 @@ object SnapshotCommandNodeInspector {
 
 		val resolvedOverrides = overrides ?: return delegate
 		return object : ClientboundCommandsPacket.NodeInspector<S> {
-			override fun suggestionId(node: ArgumentCommandNode<S, *>): Identifier? =
-				delegate.suggestionId(node)
-
-			override fun isExecutable(node: CommandNode<S>): Boolean =
+			override fun isExecutable(node: CommandNode<out S>): Boolean =
 				delegate.isExecutable(node)
 
-			override fun isRestricted(node: CommandNode<S>): Boolean =
+			override fun isRestricted(node: CommandNode<out S>): Boolean =
 				resolvedOverrides[node] ?: delegate.isRestricted(node)
 		}
 	}
 
-	private fun <S : Any> markSubtreeUnrestricted(
-		node: CommandNode<S>,
-		overrides: IdentityHashMap<CommandNode<S>, Boolean>,
+	private fun <S : Any, T : S> markSubtreeUnrestricted(
+		node: CommandNode<T>,
+		overrides: IdentityHashMap<CommandNode<out S>, Boolean>,
 	) {
 		if (overrides.containsKey(node)) return
 		overrides[node] = false

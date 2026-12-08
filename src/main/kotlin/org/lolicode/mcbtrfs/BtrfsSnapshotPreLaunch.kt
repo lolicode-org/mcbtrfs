@@ -100,7 +100,7 @@ object BtrfsSnapshotPreLaunch : PreLaunchEntrypoint {
 
 		val mcVersion = loader.getModContainer("minecraft")
 			.map { it.metadata.version.friendlyString }
-			.orElse("26.3")
+			.orElse("26.4")
 
 		val restoreResult = try {
 			RestoreEngine.executeIfPending(

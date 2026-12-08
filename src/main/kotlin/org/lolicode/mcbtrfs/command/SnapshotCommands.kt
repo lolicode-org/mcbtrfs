@@ -1,12 +1,11 @@
 package org.lolicode.mcbtrfs.command
 
 import com.mojang.brigadier.CommandDispatcher
-import com.mojang.brigadier.arguments.IntegerArgumentType
-import com.mojang.brigadier.arguments.LongArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import com.mojang.brigadier.builder.LiteralArgumentBuilder.literal
 import com.mojang.brigadier.builder.RequiredArgumentBuilder.argument
+import com.mojang.brigadier.suggestion.SuggestionProvider
 import com.mojang.brigadier.suggestion.Suggestions
 import com.mojang.brigadier.suggestion.SuggestionsBuilder
 import org.lolicode.mcbtrfs.BtrfsSnapshotMod
@@ -31,8 +30,13 @@ import org.lolicode.mcbtrfs.storage.SnapshotTrigger
 import net.fabricmc.fabric.api.permission.v1.PermissionContextOwner
 import net.fabricmc.fabric.api.permission.v1.PermissionEvents
 import net.fabricmc.fabric.api.permission.v1.PermissionNode
+import net.fabricmc.fabric.api.permission.v1.PermissionPredicates
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
+import net.minecraft.commands.arguments.IntegerArgument
+import net.minecraft.commands.arguments.LongArgument
+import net.minecraft.commands.arguments.StringArgument
+import net.minecraft.commands.suggestions.SuggestionProviders
 import net.minecraft.network.chat.ClickEvent
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.HoverEvent
@@ -45,6 +49,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
+import java.util.function.Predicate
 
 internal sealed interface SnapshotListFilter {
 	data object All : SnapshotListFilter
@@ -81,16 +86,19 @@ internal data class SearchPageResult(
  * production Brigadier command tree, permission gates, and suggestion filters without Mixin bootstrap.
  */
 internal interface SnapshotCommandAdapter<S> {
-	fun canUseAny(source: S): Boolean
-	fun canView(source: S): Boolean
-	fun canCreate(source: S): Boolean
-	fun canNote(source: S): Boolean
-	fun canPin(source: S): Boolean
-	fun canDelete(source: S): Boolean
-	fun canRestore(source: S): Boolean
-	fun canAdmin(source: S): Boolean
+	fun requireUseAny(): Predicate<S>
+	fun requireView(): Predicate<S>
+	fun requireCreate(): Predicate<S>
+	fun requireNote(): Predicate<S>
+	fun requirePin(): Predicate<S>
+	fun requireDelete(): Predicate<S>
+	fun requireRestore(): Predicate<S>
+	fun requireAdmin(): Predicate<S>
 
-	fun callerName(source: S): String? = null
+	fun serverOnlySuggestion(
+		provider: (callerName: String?, builder: SuggestionsBuilder) -> CompletableFuture<Suggestions>,
+	): SuggestionProvider<S>
+
 	fun coordinator(): SnapshotCoordinator?
 
 	fun onHelp(source: S): Int
@@ -133,6 +141,23 @@ object SnapshotCommands {
 	private val NODE_DELETE: PermissionNode<Boolean> = PermissionNode.of(PERM_DELETE)
 	private val NODE_RESTORE: PermissionNode<Boolean> = PermissionNode.of(PERM_RESTORE)
 	private val NODE_ADMIN: PermissionNode<Boolean> = PermissionNode.of(PERM_ADMIN)
+
+	private val PRED_USE_ANY: Predicate<CommandSourceStack> =
+		PermissionPredicates.custom({ ctx -> canUseAny(ctx) }, false)
+	private val PRED_VIEW: Predicate<CommandSourceStack> =
+		PermissionPredicates.require(NODE_VIEW, PermissionLevel.ADMINS)
+	private val PRED_CREATE: Predicate<CommandSourceStack> =
+		PermissionPredicates.require(NODE_CREATE, PermissionLevel.OWNERS)
+	private val PRED_NOTE: Predicate<CommandSourceStack> =
+		PermissionPredicates.require(NODE_NOTE, PermissionLevel.OWNERS)
+	private val PRED_PIN: Predicate<CommandSourceStack> =
+		PermissionPredicates.require(NODE_PIN, PermissionLevel.OWNERS)
+	private val PRED_DELETE: Predicate<CommandSourceStack> =
+		PermissionPredicates.require(NODE_DELETE, PermissionLevel.OWNERS)
+	private val PRED_RESTORE: Predicate<CommandSourceStack> =
+		PermissionPredicates.require(NODE_RESTORE, PermissionLevel.OWNERS)
+	private val PRED_ADMIN: Predicate<CommandSourceStack> =
+		PermissionPredicates.require(NODE_ADMIN, PermissionLevel.OWNERS)
 
 	private const val PAGE_SIZE: Int = 8
 	private const val MAX_INLINE_PRUNE_IDS: Int = 8
@@ -181,16 +206,21 @@ object SnapshotCommands {
 		reloadAction: (actorName: String) -> Boolean,
 	) {
 		val adapter = object : SnapshotCommandAdapter<CommandSourceStack> {
-			override fun canUseAny(source: CommandSourceStack): Boolean = SnapshotCommands.canUseAny(source)
-			override fun canView(source: CommandSourceStack): Boolean = SnapshotCommands.canView(source)
-			override fun canCreate(source: CommandSourceStack): Boolean = SnapshotCommands.canCreate(source)
-			override fun canNote(source: CommandSourceStack): Boolean = SnapshotCommands.canNote(source)
-			override fun canPin(source: CommandSourceStack): Boolean = SnapshotCommands.canPin(source)
-			override fun canDelete(source: CommandSourceStack): Boolean = SnapshotCommands.canDelete(source)
-			override fun canRestore(source: CommandSourceStack): Boolean = SnapshotCommands.canRestore(source)
-			override fun canAdmin(source: CommandSourceStack): Boolean = SnapshotCommands.canAdmin(source)
+			override fun requireUseAny(): Predicate<CommandSourceStack> = PRED_USE_ANY
+			override fun requireView(): Predicate<CommandSourceStack> = PRED_VIEW
+			override fun requireCreate(): Predicate<CommandSourceStack> = PRED_CREATE
+			override fun requireNote(): Predicate<CommandSourceStack> = PRED_NOTE
+			override fun requirePin(): Predicate<CommandSourceStack> = PRED_PIN
+			override fun requireDelete(): Predicate<CommandSourceStack> = PRED_DELETE
+			override fun requireRestore(): Predicate<CommandSourceStack> = PRED_RESTORE
+			override fun requireAdmin(): Predicate<CommandSourceStack> = PRED_ADMIN
 
-			override fun callerName(source: CommandSourceStack): String = source.textName
+			override fun serverOnlySuggestion(
+				provider: (callerName: String?, builder: SuggestionsBuilder) -> CompletableFuture<Suggestions>,
+			): SuggestionProvider<CommandSourceStack> = SuggestionProviders.serverOnly { _, ctx, builder ->
+				provider(ctx.source.entity()?.plainTextName, builder)
+			}
+
 			override fun coordinator(): SnapshotCoordinator? = coordinatorProvider()
 
 			override fun onHelp(source: CommandSourceStack): Int = handleHelp(source, coordinatorProvider, translatorProvider)
@@ -244,7 +274,7 @@ object SnapshotCommands {
 		adapter: SnapshotCommandAdapter<S>,
 	): LiteralArgumentBuilder<S> {
 		return literal<S>(rootName)
-			.requires { adapter.canUseAny(it) }
+			.requires(adapter.requireUseAny())
 			.executes { ctx -> adapter.onHelp(ctx.source) }
 			.then(
 				literal<S>("help")
@@ -253,38 +283,38 @@ object SnapshotCommands {
 			// /snap create [--pinned] [note]
 			.then(
 				literal<S>("create")
-					.requires { adapter.canCreate(it) }
+					.requires(adapter.requireCreate())
 					.executes { ctx -> adapter.onCreate(ctx.source, pinned = false, note = "") }
 					.then(
 						literal<S>("--pinned")
-							.requires { adapter.canPin(it) }
+							.requires(adapter.requirePin())
 							.executes { ctx -> adapter.onCreate(ctx.source, pinned = true, note = "") }
 							.then(
-								argument<S, String>("note", StringArgumentType.greedyString())
+								argument<S, String>("note", StringArgument.greedyString())
 									.executes { ctx ->
-										adapter.onCreate(ctx.source, pinned = true, note = StringArgumentType.getString(ctx, "note"))
+										adapter.onCreate(ctx.source, pinned = true, note = StringArgument.getString(ctx, "note"))
 									}
 							)
 					)
 					.then(
-						argument<S, String>("note", StringArgumentType.greedyString())
+						argument<S, String>("note", StringArgument.greedyString())
 							.executes { ctx ->
-								adapter.onCreate(ctx.source, pinned = false, note = StringArgumentType.getString(ctx, "note"))
+								adapter.onCreate(ctx.source, pinned = false, note = StringArgument.getString(ctx, "note"))
 							}
 					)
 			)
 			// /snap list [page | auto | scheduled | startup | shutdown | manual | pre-restore | pinned | by <creator>] [page]
 			.then(
 				literal<S>("list")
-					.requires { adapter.canView(it) }
+					.requires(adapter.requireView())
 					.executes { ctx -> adapter.onList(ctx.source, SnapshotListFilter.All, page = 1) }
 					.then(
-						argument<S, Int>("page", IntegerArgumentType.integer(1))
+						argument<S, Int>("page", IntegerArgument.integer(1))
 							.executes { ctx ->
 								adapter.onList(
 									ctx.source,
 									SnapshotListFilter.All,
-									page = IntegerArgumentType.getInteger(ctx, "page"),
+									page = IntegerArgument.getInteger(ctx, "page"),
 								)
 							}
 					)
@@ -298,24 +328,26 @@ object SnapshotCommands {
 					.then(
 						literal<S>("by")
 							.then(
-								argument<S, String>("creator", StringArgumentType.string())
-									.suggests { ctx, builder ->
-										suggestMatchingCreators(builder, adapter.coordinator()?.catalogView, adapter.callerName(ctx.source))
-									}
+								argument<S, String>("creator", StringArgument.string())
+									.suggests(
+										adapter.serverOnlySuggestion { callerName, builder ->
+											suggestMatchingCreators(builder, adapter.coordinator()?.catalogView, callerName)
+										},
+									)
 									.executes { ctx ->
 										adapter.onList(
 											ctx.source,
-											SnapshotListFilter.ByCreator(StringArgumentType.getString(ctx, "creator")),
+											SnapshotListFilter.ByCreator(StringArgument.getString(ctx, "creator")),
 											page = 1,
 										)
 									}
 									.then(
-										argument<S, Int>("page", IntegerArgumentType.integer(1))
+										argument<S, Int>("page", IntegerArgument.integer(1))
 											.executes { ctx ->
 												adapter.onList(
 													ctx.source,
-													SnapshotListFilter.ByCreator(StringArgumentType.getString(ctx, "creator")),
-													page = IntegerArgumentType.getInteger(ctx, "page"),
+													SnapshotListFilter.ByCreator(StringArgument.getString(ctx, "creator")),
+													page = IntegerArgument.getInteger(ctx, "page"),
 												)
 											}
 									)
@@ -325,29 +357,29 @@ object SnapshotCommands {
 			// /snap search [--page <page>] <query>
 			.then(
 				literal<S>("search")
-					.requires { adapter.canView(it) }
+					.requires(adapter.requireView())
 					.then(
 						literal<S>("--page")
 							.then(
-								argument<S, Int>("page", IntegerArgumentType.integer(1))
+								argument<S, Int>("page", IntegerArgument.integer(1))
 									.then(
-										argument<S, String>("query", StringArgumentType.greedyString())
+										argument<S, String>("query", StringArgument.greedyString())
 											.executes { ctx ->
 												adapter.onSearch(
 													ctx.source,
-													rawQuery = StringArgumentType.getString(ctx, "query"),
-													page = IntegerArgumentType.getInteger(ctx, "page"),
+													rawQuery = StringArgument.getString(ctx, "query"),
+													page = IntegerArgument.getInteger(ctx, "page"),
 												)
 											}
 									)
 							)
 					)
 					.then(
-						argument<S, String>("query", StringArgumentType.greedyString())
+						argument<S, String>("query", StringArgument.greedyString())
 							.executes { ctx ->
 								adapter.onSearch(
 									ctx.source,
-									rawQuery = StringArgumentType.getString(ctx, "query"),
+									rawQuery = StringArgument.getString(ctx, "query"),
 									page = 1,
 								)
 							}
@@ -356,78 +388,90 @@ object SnapshotCommands {
 			// /snap info <id>
 			.then(
 				literal<S>("info")
-					.requires { adapter.canView(it) }
+					.requires(adapter.requireView())
 					.then(
-						argument<S, Long>("id", LongArgumentType.longArg(1L))
-							.suggests { _, builder ->
-								suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.entries.orEmpty())
-							}
-							.executes { ctx -> adapter.onInfo(ctx.source, LongArgumentType.getLong(ctx, "id")) }
+						argument<S, Long>("id", LongArgument.longArg(1L))
+							.suggests(
+								adapter.serverOnlySuggestion { _, builder ->
+									suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.entries.orEmpty())
+								},
+							)
+							.executes { ctx -> adapter.onInfo(ctx.source, LongArgument.getLong(ctx, "id")) }
 					)
 			)
 			// /snap delete <id>
 			.then(
 				literal<S>("delete")
-					.requires { adapter.canDelete(it) }
+					.requires(adapter.requireDelete())
 					.then(
-						argument<S, Long>("id", LongArgumentType.longArg(1L))
-							.suggests { _, builder ->
-								val coord = adapter.coordinator()
-								val pendingId = coord?.currentPendingRestore()?.targetId
-								suggestMatchingIds(builder, coord?.catalogView?.entries.orEmpty()) { !it.pinned && it.id != pendingId }
-							}
-							.executes { ctx -> adapter.onDelete(ctx.source, LongArgumentType.getLong(ctx, "id")) }
+						argument<S, Long>("id", LongArgument.longArg(1L))
+							.suggests(
+								adapter.serverOnlySuggestion { _, builder ->
+									val coord = adapter.coordinator()
+									val pendingId = coord?.currentPendingRestore()?.targetId
+									suggestMatchingIds(builder, coord?.catalogView?.entries.orEmpty()) { !it.pinned && it.id != pendingId }
+								},
+							)
+							.executes { ctx -> adapter.onDelete(ctx.source, LongArgument.getLong(ctx, "id")) }
 					)
 			)
 			// /snap pin <id> & /snap unpin <id>
 			.then(
 				literal<S>("pin")
-					.requires { adapter.canPin(it) }
+					.requires(adapter.requirePin())
 					.then(
-						argument<S, Long>("id", LongArgumentType.longArg(1L))
-							.suggests { _, builder ->
-								suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.entries.orEmpty()) { !it.pinned }
-							}
-							.executes { ctx -> adapter.onPin(ctx.source, LongArgumentType.getLong(ctx, "id"), pinned = true) }
+						argument<S, Long>("id", LongArgument.longArg(1L))
+							.suggests(
+								adapter.serverOnlySuggestion { _, builder ->
+									suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.entries.orEmpty()) { !it.pinned }
+								},
+							)
+							.executes { ctx -> adapter.onPin(ctx.source, LongArgument.getLong(ctx, "id"), pinned = true) }
 					)
 			)
 			.then(
 				literal<S>("unpin")
-					.requires { adapter.canPin(it) }
+					.requires(adapter.requirePin())
 					.then(
-						argument<S, Long>("id", LongArgumentType.longArg(1L))
-							.suggests { _, builder ->
-								suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.pinnedEntries.orEmpty())
-							}
-							.executes { ctx -> adapter.onPin(ctx.source, LongArgumentType.getLong(ctx, "id"), pinned = false) }
+						argument<S, Long>("id", LongArgument.longArg(1L))
+							.suggests(
+								adapter.serverOnlySuggestion { _, builder ->
+									suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.pinnedEntries.orEmpty())
+								},
+							)
+							.executes { ctx -> adapter.onPin(ctx.source, LongArgument.getLong(ctx, "id"), pinned = false) }
 					)
 			)
 			// /snap note <id> <note> | /snap note clear <id>
 			.then(
 				literal<S>("note")
-					.requires { adapter.canNote(it) }
+					.requires(adapter.requireNote())
 					.then(
 						literal<S>("clear")
 							.then(
-								argument<S, Long>("id", LongArgumentType.longArg(1L))
-									.suggests { _, builder ->
-										suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.notedEntries.orEmpty())
-									}
-									.executes { ctx -> adapter.onNoteClear(ctx.source, LongArgumentType.getLong(ctx, "id")) }
+								argument<S, Long>("id", LongArgument.longArg(1L))
+									.suggests(
+										adapter.serverOnlySuggestion { _, builder ->
+											suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.notedEntries.orEmpty())
+										},
+									)
+									.executes { ctx -> adapter.onNoteClear(ctx.source, LongArgument.getLong(ctx, "id")) }
 							)
 					)
 					.then(
-						argument<S, Long>("id", LongArgumentType.longArg(1L))
-							.suggests { _, builder ->
-								suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.entries.orEmpty())
-							}
+						argument<S, Long>("id", LongArgument.longArg(1L))
+							.suggests(
+								adapter.serverOnlySuggestion { _, builder ->
+									suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.entries.orEmpty())
+								},
+							)
 							.then(
-								argument<S, String>("note", StringArgumentType.greedyString())
+								argument<S, String>("note", StringArgument.greedyString())
 									.executes { ctx ->
 										adapter.onNoteSet(
 											ctx.source,
-											LongArgumentType.getLong(ctx, "id"),
-											StringArgumentType.getString(ctx, "note"),
+											LongArgument.getLong(ctx, "id"),
+											StringArgument.getString(ctx, "note"),
 										)
 									}
 							)
@@ -436,26 +480,28 @@ object SnapshotCommands {
 			// /snap prune
 			.then(
 				literal<S>("prune")
-					.requires { adapter.canAdmin(it) }
+					.requires(adapter.requireAdmin())
 					.executes { ctx -> adapter.onPrune(ctx.source) }
 			)
 			// /snap restore <id> | confirm <id> | cancel
 			.then(
 				literal<S>("restore")
-					.requires { adapter.canRestore(it) }
+					.requires(adapter.requireRestore())
 					.then(
 						literal<S>("confirm")
 							.then(
-								argument<S, Long>("id", LongArgumentType.longArg(1L))
-									.suggests { _, builder ->
-										val pending = adapter.coordinator()?.currentPendingRestore()
-										if (pending != null && !pending.isConfirmedCountdown) {
-											suggestSingleId(builder, pending.targetId)
-										} else {
-											builder.buildFuture()
-										}
-									}
-									.executes { ctx -> adapter.onRestoreConfirm(ctx.source, LongArgumentType.getLong(ctx, "id")) }
+								argument<S, Long>("id", LongArgument.longArg(1L))
+									.suggests(
+										adapter.serverOnlySuggestion { _, builder ->
+											val pending = adapter.coordinator()?.currentPendingRestore()
+											if (pending != null && !pending.isConfirmedCountdown) {
+												suggestSingleId(builder, pending.targetId)
+											} else {
+												builder.buildFuture()
+											}
+										},
+									)
+									.executes { ctx -> adapter.onRestoreConfirm(ctx.source, LongArgument.getLong(ctx, "id")) }
 							)
 					)
 					.then(
@@ -463,29 +509,31 @@ object SnapshotCommands {
 							.executes { ctx -> adapter.onRestoreCancel(ctx.source) }
 					)
 					.then(
-						argument<S, Long>("id", LongArgumentType.longArg(1L))
-							.suggests { _, builder ->
-								suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.entries.orEmpty())
-							}
-							.executes { ctx -> adapter.onRestoreRequest(ctx.source, LongArgumentType.getLong(ctx, "id")) }
+						argument<S, Long>("id", LongArgument.longArg(1L))
+							.suggests(
+								adapter.serverOnlySuggestion { _, builder ->
+									suggestMatchingIds(builder, adapter.coordinator()?.catalogView?.entries.orEmpty())
+								},
+							)
+							.executes { ctx -> adapter.onRestoreRequest(ctx.source, LongArgument.getLong(ctx, "id")) }
 					)
 			)
 			// /snap status
 			.then(
 				literal<S>("status")
-					.requires { adapter.canView(it) }
+					.requires(adapter.requireView())
 					.executes { ctx -> adapter.onStatus(ctx.source) }
 			)
 			// /snap dismiss
 			.then(
 				literal<S>("dismiss")
-					.requires { adapter.canAdmin(it) }
+					.requires(adapter.requireAdmin())
 					.executes { ctx -> adapter.onDismiss(ctx.source) }
 			)
 			// /snap reload
 			.then(
 				literal<S>("reload")
-					.requires { adapter.canAdmin(it) }
+					.requires(adapter.requireAdmin())
 					.executes { ctx -> adapter.onReload(ctx.source) }
 			)
 	}
@@ -498,12 +546,12 @@ object SnapshotCommands {
 		literal<S>(name)
 			.executes { ctx -> adapter.onList(ctx.source, filter, page = 1) }
 			.then(
-				argument<S, Int>("page", IntegerArgumentType.integer(1))
+				argument<S, Int>("page", IntegerArgument.integer(1))
 					.executes { ctx ->
 						adapter.onList(
 							ctx.source,
 							filter,
-							page = IntegerArgumentType.getInteger(ctx, "page"),
+							page = IntegerArgument.getInteger(ctx, "page"),
 						)
 					}
 			)

@@ -93,7 +93,7 @@ object BtrfsSnapshotMod : ModInitializer {
 			coordinator = coord
 
 			// Drive scheduler & restore countdown via a wall-clock daemon timer dispatching onto server.execute()
-			// rather than END_SERVER_TICK, because Minecraft 26.3's `pause-when-empty-seconds` skips tickServer()
+			// rather than END_SERVER_TICK, because Minecraft's `pause-when-empty-seconds` skips tickServer()
 			// when 0 players are online while still draining server.execute() tasks cleanly.
 			val timer = Executors.newSingleThreadScheduledExecutor { r ->
 				Thread(r, "mcbtrfs-timer").apply { isDaemon = true }
